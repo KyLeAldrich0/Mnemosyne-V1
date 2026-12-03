@@ -44,3 +44,6 @@ textarea{width:100%;min-height:150px;resize:vertical;font-family:ui-monospace,Me
 #script p.h{font-weight:700;color:var(--accent)}
 .readline{position:absolute;left:0;right:0;top:38%;height:0;border-top:1px dashed rgba(111,183,214,.45);pointer-events:none}
 @media (max-width:900px){body{display:block}main{display:flex;flex-direction:column;overflow:visible}.left,.right{overflow:visible}}
+
+input[type=color]{width:44px;height:32px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer}
+[hidden]{display:none!important}

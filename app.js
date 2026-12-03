@@ -89,15 +89,16 @@ const needsCam = () => $('mode').value !== 'screen';
 
 /* ---------- compositing (ticked by a worker so it keeps running in background tabs) ---------- */
 function fit(v, x, y, w, h, cover) {
-  if (!v.videoWidth || v.readyState < 2) return false;
-  const s = (cover ? Math.max : Math.min)(w / v.videoWidth, h / v.videoHeight), dw = v.videoWidth * s, dh = v.videoHeight * s;
+  const vw = v.videoWidth || v.width, vh = v.videoHeight || v.height;
+  if (!vw || (v.tagName === 'VIDEO' && v.readyState < 2)) return false;
+  const s = (cover ? Math.max : Math.min)(w / vw, h / vh), dw = vw * s, dh = vh * s;
   g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.drawImage(v, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh); g.restore(); return true;
 }
 function placeholder(text, x, y, w, h) {
   g.fillStyle = '#14161c'; g.fillRect(x, y, w, h); g.fillStyle = '#6b7180'; g.font = '28px system-ui'; g.textAlign = 'center'; g.fillText(text, x + w / 2, y + h / 2);
 }
 const camOn = () => S.cam && S.cam.getVideoTracks()[0] && S.cam.getVideoTracks()[0].enabled;
-function drawCam(x, y, w, h) { if (!(camOn() && fit(camV, x, y, w, h, true))) placeholder(S.cam ? 'Camera off' : 'No camera', x, y, w, h); }
+function drawCam(x, y, w, h) { if (!(camOn() && fit(processCam() || camV, x, y, w, h, true))) placeholder(S.cam ? 'Camera off' : 'No camera', x, y, w, h); }
 function drawScr(x, y, w, h) { g.fillStyle = '#000'; g.fillRect(x, y, w, h); if (!(S.scr && fit(scrV, x, y, w, h, false))) placeholder('No screen shared', x, y, w, h); }
 const pip = { cx: 0.85, cy: 0.8 };
 function camRect() {
@@ -215,6 +216,66 @@ document.addEventListener('keydown', e => { if (e.code === 'Space' && !e.target.
 window.addEventListener('beforeunload', e => { if (S.state !== 'idle') { e.preventDefault(); e.returnValue = ''; } });
 try { $('editor').value = localStorage.getItem('booth.script') || ''; } catch {}
 if (!window.isSecureContext) showMsg('Camera and screen capture need https:// or http://localhost. Serve this folder with a local server (e.g. "python3 -m http.server") and open localhost.', true);
+
+/* ---------- camera background (blur / color / image) via MediaPipe selfie segmentation ---------- */
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+const bg = { mode: 'none', seg: null, loading: false, img: null, inv: false, t: 0, ready: false };
+const mC = document.createElement('canvas'), pC = document.createElement('canvas'), cC = document.createElement('canvas');
+const mx = mC.getContext('2d'), px = pC.getContext('2d'), cx = cC.getContext('2d');
+async function loadSegmenter() {
+  if (bg.seg || bg.loading) return !!bg.seg;
+  bg.loading = true; $('bgHint').textContent = 'Loading background model…';
+  try {
+    const { FilesetResolver, ImageSegmenter } = await import(MP + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(MP + '/wasm');
+    const opts = d => ({ baseOptions: { modelAssetPath: MODEL, delegate: d }, runningMode: 'VIDEO', outputConfidenceMasks: true, outputCategoryMask: false });
+    try { bg.seg = await ImageSegmenter.createFromOptions(files, opts('GPU')); }
+    catch { bg.seg = await ImageSegmenter.createFromOptions(files, opts('CPU')); }
+    $('bgHint').textContent = 'Background ready.'; return true;
+  } catch (e) {
+    showMsg('Could not load the background model. It needs an internet connection (cdn.jsdelivr.net and storage.googleapis.com must be reachable). ' + (e.message || ''));
+    $('bgMode').value = bg.mode = 'none'; bgUI(); return false;
+  } finally { bg.loading = false; }
+}
+function updateMask(now) {
+  bg.seg.segmentForVideo(camV, now, r => {
+    const m = r.confidenceMasks && r.confidenceMasks[0]; if (!m) return;
+    const a = m.getAsFloat32Array(), mw = m.width, mh = m.height;
+    // Auto-detect mask polarity: the person is normally centred, so the centre should score higher than the top edge.
+    let c = 0, n = 0, e = 0, k = 0;
+    for (let y = (mh * .3) | 0; y < mh * .7; y += 4) for (let x = (mw * .35) | 0; x < mw * .65; x += 4) { c += a[y * mw + x]; n++; }
+    for (let y = 0; y < mh * .1; y += 2) for (let x = 0; x < mw; x += 4) { e += a[y * mw + x]; k++; }
+    const diff = c / n - e / k; if (diff > .15) bg.inv = false; else if (diff < -.15) bg.inv = true;
+    if (mC.width !== mw || mC.height !== mh) { mC.width = mw; mC.height = mh; }
+    const id = mx.createImageData(mw, mh), d = id.data;
+    for (let i = 0; i < a.length; i++) { let p = bg.inv ? 1 - a[i] : a[i]; p = Math.min(1, Math.max(0, (p - .35) / .3)); d[4 * i] = d[4 * i + 1] = d[4 * i + 2] = 255; d[4 * i + 3] = p * 255; }
+    mx.putImageData(id, 0, 0); bg.ready = true;
+  });
+}
+function processCam() {
+  if (bg.mode === 'none' || !bg.seg || camV.readyState < 2 || !camV.videoWidth) return null;
+  const scale = Math.min(1, 960 / camV.videoWidth), vw = Math.round(camV.videoWidth * scale), vh = Math.round(camV.videoHeight * scale);
+  if (cC.width !== vw || cC.height !== vh) { cC.width = pC.width = vw; cC.height = pC.height = vh; }
+  const now = performance.now();
+  if (now - bg.t > 30) { bg.t = now; try { updateMask(now); } catch {} }
+  if (!bg.ready) return null;
+  px.globalCompositeOperation = 'source-over'; px.clearRect(0, 0, vw, vh); px.drawImage(camV, 0, 0, vw, vh);
+  px.globalCompositeOperation = 'destination-in'; px.filter = 'blur(1.5px)'; px.drawImage(mC, 0, 0, vw, vh); px.filter = 'none';
+  cx.clearRect(0, 0, vw, vh);
+  if (bg.mode === 'blur') { cx.filter = 'blur(14px)'; cx.drawImage(camV, -24, -24, vw + 48, vh + 48); cx.filter = 'none'; }
+  else if (bg.mode === 'image' && bg.img) { const s = Math.max(vw / bg.img.width, vh / bg.img.height); cx.drawImage(bg.img, (vw - bg.img.width * s) / 2, (vh - bg.img.height * s) / 2, bg.img.width * s, bg.img.height * s); }
+  else { cx.fillStyle = bg.mode === 'image' ? '#14161c' : $('bgColor').value; cx.fillRect(0, 0, vw, vh); }
+  cx.drawImage(pC, 0, 0); return cC;
+}
+function bgUI() { const m = $('bgMode').value; $('bgColor').hidden = m !== 'color'; $('bgImgBtn').hidden = m !== 'image'; }
+$('bgMode').onchange = async () => {
+  clearMsg(); const m = $('bgMode').value; bgUI();
+  if (m !== 'none' && !(await loadSegmenter())) return;
+  bg.mode = m; bg.ready = false; $('bgHint').textContent = m === 'none' ? 'Removing the background uses an AI model downloaded on first use (needs internet).' : 'Background active.';
+};
+$('bgFile').onchange = e => { const f = e.target.files[0]; if (!f) return; const im = new Image(); im.onload = () => { bg.img = im; }; im.src = URL.createObjectURL(f); e.target.value = ''; };
+
 /* camera adjust: drag to move, wheel to resize (picture-in-picture) */
 const toCanvas = e => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height }; };
 const inCam = p => { const c = camRect(); return $('mode').value === 'pip' && p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h; };
@@ -230,7 +291,7 @@ canvas.addEventListener('wheel', e => { if (inCam(toCanvas(e))) { e.preventDefau
 const camOut = () => { $('camSizeOut').textContent = $('camSize').value + '%'; };
 $('camSize').oninput = camOut;
 $('btnCamReset').onclick = () => { pip.cx = 0.85; pip.cy = 0.8; $('camSize').value = 26; camOut(); };
-const modeUI = () => { const m = $('mode').value; $('camAdjust').hidden = m === 'camera' || m === 'screen'; $('btnCamReset').disabled = m !== 'pip'; };
+const modeUI = () => { const m = $('mode').value; $('bgPanel').hidden = m === 'screen'; $('camAdjust').hidden = m === 'camera' || m === 'screen'; $('btnCamReset').disabled = m !== 'pip'; };
 $('mode').addEventListener('change', modeUI);
 camOut(); modeUI();
 renderScript(); applyStyle(); syncButtons();

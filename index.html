@@ -46,6 +46,20 @@
           <select id="camShape"><option value="rounded">Rounded rectangle</option><option value="circle">Circle</option></select>
         </label>
       </div>
+      <div class="row" id="bgPanel">
+        <label class="inline">Background
+          <select id="bgMode">
+            <option value="none">Original</option>
+            <option value="blur">Blur</option>
+            <option value="color">Solid color</option>
+            <option value="image">Image</option>
+          </select>
+        </label>
+        <input type="color" id="bgColor" value="#1f6f4a" title="Background color" hidden>
+        <label class="btn" id="bgImgBtn" for="bgFile" hidden>Choose image</label>
+        <input type="file" id="bgFile" accept="image/*" hidden>
+        <span id="bgHint" class="hint">Removing the background uses an AI model downloaded on first use (needs internet).</span>
+      </div>
       <div class="row"><button id="btnCamReset">Reset camera position</button><span class="hint">In picture-in-picture, drag the camera on the preview to move it and scroll over it to resize.</span></div>
     </div>
 

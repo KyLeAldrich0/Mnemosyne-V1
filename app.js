@@ -1,5 +1,8 @@
 'use strict';
-const $ = id => document.getElementById(id);
+// Elements are cached up front: once the teleprompter moves into the floating window,
+// document.getElementById can no longer find them from this page.
+const els = {}; document.querySelectorAll('[id]').forEach(e => { els[e.id] = e; });
+const $ = id => els[id];
 const S = { cam: null, scr: null, ctx: null, analyser: null, rec: null, chunks: [], mime: '', state: 'idle', t0: 0, acc: 0, url: null, mixCtx: null };
 // Source videos must live in the DOM and be playing, or browsers hand the canvas empty frames.
 const srcBox = Object.assign(document.createElement('div'), {});
@@ -118,9 +121,9 @@ function draw() {
     g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.roundRect(c.x, c.y, c.w, c.h, c.r); g.stroke();
   }
 }
-try { const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)']))); w.onmessage = draw; }
-catch { setInterval(draw, 33); }
-setInterval(() => { if (document.visibilityState === 'visible') draw(); }, 33); // fallback if the worker timer is blocked (e.g. file://)
+try { const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)']))); w.onmessage = tick; }
+catch { setInterval(tick, 33); }
+setInterval(() => { if (document.visibilityState === 'visible') tick(); }, 33); // fallback if the worker timer is blocked (e.g. file://)
 
 /* ---------- recording ---------- */
 function pickMime() { return ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || ''; }
@@ -186,14 +189,15 @@ function renderScript() {
     if (h) { p.className = 'h'; p.textContent = h[1]; } else p.textContent = line.trim() ? line.replace(/\*\*|__/g, '') : '\u00a0';
     box.append(p);
   });
-  try { localStorage.setItem('booth.script', t); } catch {}
+  try { localStorage.setItem('mnemosyne.script', t); } catch {}
 }
-function loop(ts) {
+function stepScroll() { // ticked by the worker timer, so it keeps scrolling while this tab is in the background
   if (!scrolling) return;
-  pos += $('speed').value * (ts - last) / 1000; last = ts; P.scrollTop = pos;
-  if (P.scrollTop < pos - 2) setScroll(false); else requestAnimationFrame(loop);
+  const now = performance.now(); pos += $('speed').value * (now - last) / 1000; last = now; P.scrollTop = pos;
+  if (P.scrollTop < pos - 2) setScroll(false);
 }
-function setScroll(on) { scrolling = on; $('btnPlay').textContent = on ? 'Pause scroll' : 'Play scroll'; if (on) { pos = P.scrollTop; last = performance.now(); requestAnimationFrame(loop); } }
+function setScroll(on) { scrolling = on; $('btnPlay').textContent = on ? 'Pause scroll' : 'Play scroll'; if (on) { pos = P.scrollTop; last = performance.now(); } }
+function tick() { draw(); stepScroll(); }
 function applyStyle() {
   P.style.setProperty('--fs', $('size').value + 'px'); P.style.setProperty('--w', $('width').value + '%'); P.style.setProperty('--al', $('align').value);
   box.classList.toggle('mirror', $('mirror').checked);
@@ -212,9 +216,41 @@ P.addEventListener('scroll', () => { if (!scrolling) pos = P.scrollTop; });
 $('editor').oninput = renderScript;
 $('btnClear').onclick = () => { $('editor').value = ''; renderScript(); };
 $('file').onchange = async e => { const f = e.target.files[0]; if (!f) return; $('editor').value = await f.text(); renderScript(); P.scrollTop = pos = 0; e.target.value = ''; };
-document.addEventListener('keydown', e => { if (e.code === 'Space' && !e.target.closest('textarea,select,input[type=text]')) { e.preventDefault(); setScroll(!scrolling); } });
+const keyHandler = e => { if (e.code === 'Space' && !e.target.closest('textarea,select,input[type=text]')) { e.preventDefault(); setScroll(!scrolling); } };
+document.addEventListener('keydown', keyHandler);
 window.addEventListener('beforeunload', e => { if (S.state !== 'idle') { e.preventDefault(); e.returnValue = ''; } });
-try { $('editor').value = localStorage.getItem('booth.script') || ''; } catch {}
+
+/* ---------- floating teleprompter (separate window: never part of the canvas that is recorded) ---------- */
+let popWin = null;
+async function openPop() {
+  if (popWin && !popWin.closed) return popWin.focus();
+  let w = null;
+  try {
+    w = 'documentPictureInPicture' in window ? await documentPictureInPicture.requestWindow({ width: 520, height: 640 })
+      : window.open('', 'mnemosyne-prompter', 'popup,width=520,height=640');
+  } catch (e) { return showMsg('Could not open the floating teleprompter: ' + e.message); }
+  if (!w) return showMsg('The popup was blocked. Allow popups for this page and try again.');
+  w.document.title = 'Teleprompter';
+  for (const sh of document.styleSheets) {
+    try { const st = w.document.createElement('style'); st.textContent = [...sh.cssRules].map(r => r.cssText).join('\n'); w.document.head.append(st); }
+    catch { if (sh.href) { const l = w.document.createElement('link'); l.rel = 'stylesheet'; l.href = sh.href; w.document.head.append(l); } }
+  }
+  const root = w.document.createElement('div'); root.className = 'popped';
+  root.append(document.querySelector('.prompter-wrap'), $('tpControls')); w.document.body.append(root);
+  $('popNote').hidden = false; w.document.addEventListener('keydown', keyHandler);
+  w.addEventListener('pagehide', restorePop); popWin = w;
+}
+function restorePop() {
+  if (!popWin) return; popWin = null;
+  const wrap = $('prompter').parentNode; $('popNote').after(wrap); wrap.after($('tpControls')); $('popNote').hidden = true;
+}
+function closePop() { if (popWin) { const w = popWin; restorePop(); w.close(); } }
+$('btnPop').onclick = openPop; $('btnBack').onclick = closePop;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('popAuto').checked) closePop(); });
+// Chrome/Edge: lets the browser open the floating window automatically when you switch tabs while the camera is live.
+try { navigator.mediaSession.setActionHandler('enterpictureinpicture', () => openPop()); } catch {}
+
+try { $('editor').value = localStorage.getItem('mnemosyne.script') || localStorage.getItem('booth.script') || ''; } catch {}
 if (!window.isSecureContext) showMsg('Camera and screen capture need https:// or http://localhost. Serve this folder with a local server (e.g. "python3 -m http.server") and open localhost.', true);
 
 /* ---------- camera background (blur / color / image) via MediaPipe selfie segmentation ---------- */

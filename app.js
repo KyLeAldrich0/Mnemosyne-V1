@@ -99,17 +99,22 @@ function placeholder(text, x, y, w, h) {
 const camOn = () => S.cam && S.cam.getVideoTracks()[0] && S.cam.getVideoTracks()[0].enabled;
 function drawCam(x, y, w, h) { if (!(camOn() && fit(camV, x, y, w, h, true))) placeholder(S.cam ? 'Camera off' : 'No camera', x, y, w, h); }
 function drawScr(x, y, w, h) { g.fillStyle = '#000'; g.fillRect(x, y, w, h); if (!(S.scr && fit(scrV, x, y, w, h, false))) placeholder('No screen shared', x, y, w, h); }
+const pip = { cx: 0.85, cy: 0.8 };
+function camRect() {
+  const circle = $('camShape').value === 'circle', w = W * $('camSize').value / 100, h = circle ? w : w * 9 / 16;
+  return { x: Math.min(W - w, Math.max(0, pip.cx * W - w / 2)), y: Math.min(H - h, Math.max(0, pip.cy * H - h / 2)), w, h, r: circle ? w / 2 : 14 };
+}
 function draw() {
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
   const m = $('mode').value;
   if (m === 'camera') drawCam(0, 0, W, H);
   else if (m === 'screen') drawScr(0, 0, W, H);
-  else if (m === 'side') { drawScr(0, 0, 854, H); drawCam(854, 0, W - 854, H); }
+  else if (m === 'side') { const cw = Math.round(W * $('camSize').value / 100 * 1.3); drawScr(0, 0, W - cw, H); drawCam(W - cw, 0, cw, H); }
   else {
     drawScr(0, 0, W, H);
-    const w = 320, h = 180, x = W - w - 24, y = H - h - 24;
-    g.save(); g.beginPath(); g.roundRect(x, y, w, h, 14); g.clip(); drawCam(x, y, w, h); g.restore();
-    g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.roundRect(x, y, w, h, 14); g.stroke();
+    const c = camRect();
+    g.save(); g.beginPath(); g.roundRect(c.x, c.y, c.w, c.h, c.r); g.clip(); drawCam(c.x, c.y, c.w, c.h); g.restore();
+    g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.roundRect(c.x, c.y, c.w, c.h, c.r); g.stroke();
   }
 }
 try { const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)']))); w.onmessage = draw; }
@@ -210,4 +215,22 @@ document.addEventListener('keydown', e => { if (e.code === 'Space' && !e.target.
 window.addEventListener('beforeunload', e => { if (S.state !== 'idle') { e.preventDefault(); e.returnValue = ''; } });
 try { $('editor').value = localStorage.getItem('booth.script') || ''; } catch {}
 if (!window.isSecureContext) showMsg('Camera and screen capture need https:// or http://localhost. Serve this folder with a local server (e.g. "python3 -m http.server") and open localhost.', true);
+/* camera adjust: drag to move, wheel to resize (picture-in-picture) */
+const toCanvas = e => { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height }; };
+const inCam = p => { const c = camRect(); return $('mode').value === 'pip' && p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h; };
+let drag = null;
+canvas.addEventListener('pointerdown', e => { const p = toCanvas(e); if (inCam(p)) { drag = { dx: p.x - pip.cx * W, dy: p.y - pip.cy * H }; canvas.setPointerCapture(e.pointerId); } });
+canvas.addEventListener('pointermove', e => {
+  const p = toCanvas(e);
+  if (drag) { pip.cx = Math.min(1, Math.max(0, (p.x - drag.dx) / W)); pip.cy = Math.min(1, Math.max(0, (p.y - drag.dy) / H)); }
+  canvas.style.cursor = drag ? 'grabbing' : inCam(p) ? 'grab' : 'default';
+});
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('wheel', e => { if (inCam(toCanvas(e))) { e.preventDefault(); $('camSize').value = +$('camSize').value - Math.sign(e.deltaY) * 2; camOut(); } }, { passive: false });
+const camOut = () => { $('camSizeOut').textContent = $('camSize').value + '%'; };
+$('camSize').oninput = camOut;
+$('btnCamReset').onclick = () => { pip.cx = 0.85; pip.cy = 0.8; $('camSize').value = 26; camOut(); };
+const modeUI = () => { const m = $('mode').value; $('camAdjust').hidden = m === 'camera' || m === 'screen'; $('btnCamReset').disabled = m !== 'pip'; };
+$('mode').addEventListener('change', modeUI);
+camOut(); modeUI();
 renderScript(); applyStyle(); syncButtons();

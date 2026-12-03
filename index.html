@@ -40,6 +40,13 @@
         <button id="btnScreen">Share screen</button>
         <label class="inline"><input type="checkbox" id="sysAudio" checked> Capture tab / system audio</label>
       </div>
+      <div class="grid" id="camAdjust">
+        <label>Camera size <output id="camSizeOut"></output><input type="range" id="camSize" min="12" max="60" value="26"></label>
+        <label>Camera shape
+          <select id="camShape"><option value="rounded">Rounded rectangle</option><option value="circle">Circle</option></select>
+        </label>
+      </div>
+      <div class="row"><button id="btnCamReset">Reset camera position</button><span class="hint">In picture-in-picture, drag the camera on the preview to move it and scroll over it to resize.</span></div>
     </div>
 
     <div class="panel">

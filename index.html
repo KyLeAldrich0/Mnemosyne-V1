@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Booth – Recording Studio & Teleprompter</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <h1>Booth</h1>
+  <div class="status"><span id="dot" class="dot"></span><span id="statusText">Idle</span><span id="timer">00:00:00</span></div>
+</header>
+<div id="msg" class="msg" role="alert" hidden></div>
+
+<main>
+  <section class="left">
+    <div class="stage"><canvas id="stage" width="1280" height="720"></canvas></div>
+
+    <div class="panel">
+      <div class="grid">
+        <label>Layout
+          <select id="mode">
+            <option value="camera">Camera only</option>
+            <option value="screen">Screen only</option>
+            <option value="pip" selected>Screen + camera (picture-in-picture)</option>
+            <option value="side">Screen + camera (side by side)</option>
+          </select>
+        </label>
+        <label>Camera <select id="camSel"><option value="">Default camera</option></select></label>
+        <label>Microphone <select id="micSel"><option value="">Default microphone</option></select></label>
+      </div>
+      <div class="row">
+        <button id="btnMedia" class="primary">Start camera &amp; mic</button>
+        <button id="btnCam" disabled>Turn camera off</button>
+        <button id="btnMic" disabled>Mute mic</button>
+        <div class="meter" title="Microphone level"><i id="meter"></i></div>
+      </div>
+      <div class="row">
+        <button id="btnScreen">Share screen</button>
+        <label class="inline"><input type="checkbox" id="sysAudio" checked> Capture tab / system audio</label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <button id="btnRec" class="rec">Record</button>
+        <button id="btnPause" disabled>Pause</button>
+        <button id="btnStop" disabled>Stop</button>
+        <span id="fmt" class="hint"></span>
+      </div>
+    </div>
+
+    <div class="panel" id="resultPanel" hidden>
+      <video id="playback" controls></video>
+      <div class="row"><a id="btnDownload" class="btn primary" download>Download recording</a><span id="fileInfo" class="hint"></span></div>
+    </div>
+  </section>
+
+  <section class="right">
+    <div class="prompter-wrap">
+      <div id="prompter"><div id="script"></div></div>
+      <div class="readline"></div>
+    </div>
+    <div class="panel">
+      <div class="row">
+        <button id="btnPlay" class="primary">Play scroll</button>
+        <button id="btnTop">Back to top</button>
+        <label class="inline"><input type="checkbox" id="mirror"> Mirror text</label>
+      </div>
+      <div class="grid">
+        <label>Speed <output id="speedOut"></output><input type="range" id="speed" min="10" max="300" value="60"></label>
+        <label>Font size <output id="sizeOut"></output><input type="range" id="size" min="20" max="110" value="48"></label>
+        <label>Text width <output id="widthOut"></output><input type="range" id="width" min="30" max="100" value="80"></label>
+        <label>Alignment
+          <select id="align"><option value="left">Left</option><option value="center" selected>Center</option><option value="right">Right</option></select>
+        </label>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="row">
+        <label class="btn" for="file">Upload .txt / .md</label>
+        <input type="file" id="file" accept=".txt,.md,.markdown,text/plain,text/markdown" hidden>
+        <button id="btnClear">Clear</button>
+        <span class="hint">Space = play/pause scroll</span>
+      </div>
+      <textarea id="editor" spellcheck="true" placeholder="Paste or type your script here…"></textarea>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,213 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const S = { cam: null, scr: null, ctx: null, analyser: null, rec: null, chunks: [], mime: '', state: 'idle', t0: 0, acc: 0, url: null, mixCtx: null };
+// Source videos must live in the DOM and be playing, or browsers hand the canvas empty frames.
+const srcBox = Object.assign(document.createElement('div'), {});
+srcBox.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;overflow:hidden;opacity:.01;pointer-events:none';
+const mkVideo = () => { const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.autoplay = true; srcBox.append(v); return v; };
+const camV = mkVideo(), scrV = mkVideo();
+document.body.append(srcBox);
+const attach = (v, stream) => { v.srcObject = stream; if (stream) { const p = v.play(); if (p) p.catch(() => {}); } };
+const canvas = $('stage'), g = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+/* ---------- messages ---------- */
+function showMsg(text, info) { const m = $('msg'); m.textContent = text; m.className = 'msg' + (info ? ' info' : ''); m.hidden = false; }
+function clearMsg() { $('msg').hidden = true; }
+function errText(e, what) {
+  const n = e && e.name;
+  if (!window.isSecureContext) return `${what} needs a secure context. Open this page via https:// or http://localhost, not a plain file or IP address.`;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return `Permission denied for ${what}. Click the lock icon in the address bar, allow access, then try again.`;
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return `No ${what} found, or the selected device is unavailable. Check it is connected and pick another device.`;
+  if (n === 'NotReadableError') return `${what} is in use by another app or tab. Close it and try again.`;
+  if (n === 'AbortError') return `${what} could not be started. Try again.`;
+  return `${what} failed: ${(e && e.message) || e}`;
+}
+
+/* ---------- camera & mic ---------- */
+async function populateDevices() {
+  const list = await navigator.mediaDevices.enumerateDevices();
+  const fill = (sel, kind, label, cur) => {
+    const keep = sel.value; sel.replaceChildren(new Option(label, ''));
+    list.filter(d => d.kind === kind).forEach((d, i) => sel.add(new Option(d.label || `${kind} ${i + 1}`, d.deviceId)));
+    sel.value = [...sel.options].some(o => o.value === (cur || keep)) ? (cur || keep) : '';
+  };
+  const vt = S.cam && S.cam.getVideoTracks()[0], at = S.cam && S.cam.getAudioTracks()[0];
+  fill($('camSel'), 'videoinput', 'Default camera', vt && vt.getSettings().deviceId);
+  fill($('micSel'), 'audioinput', 'Default microphone', at && at.getSettings().deviceId);
+}
+async function startMedia() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return showMsg('This browser does not support camera/microphone capture (getUserMedia).');
+  if (S.state !== 'idle') return;
+  clearMsg(); stopMedia();
+  const cam = $('camSel').value, mic = $('micSel').value;
+  const c = { video: { width: { ideal: 1280 }, height: { ideal: 720 }, ...(cam && { deviceId: { exact: cam } }) },
+              audio: { echoCancellation: true, noiseSuppression: true, ...(mic && { deviceId: { exact: mic } }) } };
+  try { S.cam = await navigator.mediaDevices.getUserMedia(c); }
+  catch (e) {
+    try { S.cam = await navigator.mediaDevices.getUserMedia({ audio: c.audio }); showMsg('Camera unavailable – microphone only. ' + errText(e, 'camera'), true); }
+    catch (e2) { return showMsg(errText(e2, 'camera/microphone')); }
+  }
+  attach(camV, S.cam);
+  S.cam.getVideoTracks().forEach(t => t.addEventListener('ended', () => { if (S.state !== 'idle') { stopRecording(); showMsg('Camera disconnected – recording stopped and saved.', true); } }));
+  await populateDevices(); setupMeter(); syncButtons();
+}
+function stopMedia() { if (S.cam) S.cam.getTracks().forEach(t => t.stop()); S.cam = null; camV.srcObject = null; S.analyser = null; syncButtons(); }
+function setupMeter() {
+  S.ctx = S.ctx || new AudioContext(); S.ctx.resume();
+  const at = S.cam.getAudioTracks(); if (!at.length) return;
+  S.analyser = S.ctx.createAnalyser(); S.analyser.fftSize = 512;
+  S.ctx.createMediaStreamSource(new MediaStream(at)).connect(S.analyser);
+}
+const buf = new Uint8Array(512);
+(function meterLoop() {
+  let lvl = 0;
+  if (S.analyser) { S.analyser.getByteTimeDomainData(buf); let s = 0; for (const v of buf) s += ((v - 128) / 128) ** 2; lvl = Math.min(1, Math.sqrt(s / buf.length) * 3.5); }
+  $('meter').style.width = (lvl * 100) + '%'; requestAnimationFrame(meterLoop);
+})();
+function toggleCam() { const t = S.cam && S.cam.getVideoTracks()[0]; if (!t) return; t.enabled = !t.enabled; syncButtons(); }
+function toggleMic() { const t = S.cam && S.cam.getAudioTracks()[0]; if (!t) return; t.enabled = !t.enabled; syncButtons(); }
+
+/* ---------- screen share ---------- */
+async function toggleScreen() {
+  if (S.scr) { const was = S.state !== 'idle' && needsScreen(); dropScreen(); if (was) { stopRecording(); showMsg('Screen sharing stopped – recording saved.', true); } return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return showMsg('Screen capture is not supported in this browser.');
+  clearMsg();
+  try { S.scr = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: $('sysAudio').checked }); }
+  catch (e) { return showMsg(e.name === 'NotAllowedError' ? 'Screen sharing was cancelled or denied. Choose a screen, window or tab to share.' : errText(e, 'screen capture')); }
+  attach(scrV, S.scr);
+  if (!S.scr.getAudioTracks().length && $('sysAudio').checked) showMsg('No audio was shared. To include sound, pick a browser tab and tick "Share tab audio".', true);
+  S.scr.getVideoTracks()[0].addEventListener('ended', () => { // "Stop sharing" in the browser UI
+    const was = S.state !== 'idle' && needsScreen(); dropScreen();
+    if (was) { stopRecording(); showMsg('Screen sharing ended – recording stopped and saved.', true); }
+  });
+  syncButtons();
+}
+function dropScreen() { if (S.scr) S.scr.getTracks().forEach(t => t.stop()); S.scr = null; scrV.srcObject = null; syncButtons(); }
+const needsScreen = () => $('mode').value !== 'camera';
+const needsCam = () => $('mode').value !== 'screen';
+
+/* ---------- compositing (ticked by a worker so it keeps running in background tabs) ---------- */
+function fit(v, x, y, w, h, cover) {
+  if (!v.videoWidth || v.readyState < 2) return false;
+  const s = (cover ? Math.max : Math.min)(w / v.videoWidth, h / v.videoHeight), dw = v.videoWidth * s, dh = v.videoHeight * s;
+  g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.drawImage(v, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh); g.restore(); return true;
+}
+function placeholder(text, x, y, w, h) {
+  g.fillStyle = '#14161c'; g.fillRect(x, y, w, h); g.fillStyle = '#6b7180'; g.font = '28px system-ui'; g.textAlign = 'center'; g.fillText(text, x + w / 2, y + h / 2);
+}
+const camOn = () => S.cam && S.cam.getVideoTracks()[0] && S.cam.getVideoTracks()[0].enabled;
+function drawCam(x, y, w, h) { if (!(camOn() && fit(camV, x, y, w, h, true))) placeholder(S.cam ? 'Camera off' : 'No camera', x, y, w, h); }
+function drawScr(x, y, w, h) { g.fillStyle = '#000'; g.fillRect(x, y, w, h); if (!(S.scr && fit(scrV, x, y, w, h, false))) placeholder('No screen shared', x, y, w, h); }
+function draw() {
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const m = $('mode').value;
+  if (m === 'camera') drawCam(0, 0, W, H);
+  else if (m === 'screen') drawScr(0, 0, W, H);
+  else if (m === 'side') { drawScr(0, 0, 854, H); drawCam(854, 0, W - 854, H); }
+  else {
+    drawScr(0, 0, W, H);
+    const w = 320, h = 180, x = W - w - 24, y = H - h - 24;
+    g.save(); g.beginPath(); g.roundRect(x, y, w, h, 14); g.clip(); drawCam(x, y, w, h); g.restore();
+    g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.roundRect(x, y, w, h, 14); g.stroke();
+  }
+}
+try { const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),33)']))); w.onmessage = draw; }
+catch { setInterval(draw, 33); }
+setInterval(() => { if (document.visibilityState === 'visible') draw(); }, 33); // fallback if the worker timer is blocked (e.g. file://)
+
+/* ---------- recording ---------- */
+function pickMime() { return ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || ''; }
+function startRecording() {
+  if (!window.MediaRecorder) return showMsg('MediaRecorder is not supported in this browser.');
+  if (needsCam() && !S.cam) return showMsg('Start your camera & mic first, or switch layout to "Screen only".');
+  if (needsScreen() && !S.scr) return showMsg('Share a screen, window or tab first, or switch layout to "Camera only".');
+  clearMsg();
+  S.ctx = S.ctx || new AudioContext(); S.ctx.resume();
+  const dest = S.ctx.createMediaStreamDestination();
+  [S.cam, S.scr].forEach(st => { if (st && st.getAudioTracks().length) S.ctx.createMediaStreamSource(new MediaStream(st.getAudioTracks())).connect(dest); });
+  const out = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  S.mime = pickMime();
+  try { S.rec = new MediaRecorder(out, { ...(S.mime && { mimeType: S.mime }), videoBitsPerSecond: 6e6 }); }
+  catch (e) { return showMsg('Could not start the recorder: ' + e.message); }
+  S.chunks = []; S.mime = S.rec.mimeType || S.mime;
+  S.rec.ondataavailable = e => e.data.size && S.chunks.push(e.data);
+  S.rec.onerror = e => { showMsg('Recording error: ' + (e.error && e.error.message)); stopRecording(); };
+  S.rec.onstop = finalize;
+  S.rec.start(1000); S.acc = 0; S.t0 = performance.now(); S.state = 'recording';
+  $('resultPanel').hidden = true; syncButtons();
+}
+function pauseResume() {
+  if (S.state === 'recording') { S.rec.pause(); S.acc += performance.now() - S.t0; S.state = 'paused'; }
+  else if (S.state === 'paused') { S.rec.resume(); S.t0 = performance.now(); S.state = 'recording'; }
+  syncButtons();
+}
+function stopRecording() {
+  if (S.state === 'idle') return;
+  if (S.state === 'recording') S.acc += performance.now() - S.t0;
+  S.state = 'idle'; if (S.rec && S.rec.state !== 'inactive') S.rec.stop(); syncButtons();
+}
+function finalize() {
+  const type = (S.mime || 'video/webm').split(';')[0], ext = type.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(S.chunks, { type }); if (S.url) URL.revokeObjectURL(S.url); S.url = URL.createObjectURL(blob);
+  $('playback').src = S.url; $('btnDownload').href = S.url;
+  $('btnDownload').download = `recording-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`;
+  $('fileInfo').textContent = `${ext.toUpperCase()} · ${(blob.size / 1048576).toFixed(1)} MB · ${fmtTime(S.acc)}`;
+  $('resultPanel').hidden = false; $('resultPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+const fmtTime = ms => { const s = Math.floor(ms / 1000); return [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':'); };
+setInterval(() => { const e = S.acc + (S.state === 'recording' ? performance.now() - S.t0 : 0); $('timer').textContent = fmtTime(e); }, 200);
+
+function syncButtons() {
+  const idle = S.state === 'idle', vt = S.cam && S.cam.getVideoTracks()[0], at = S.cam && S.cam.getAudioTracks()[0];
+  $('btnCam').disabled = !vt; $('btnCam').textContent = vt && !vt.enabled ? 'Turn camera on' : 'Turn camera off';
+  $('btnMic').disabled = !at; $('btnMic').textContent = at && !at.enabled ? 'Unmute mic' : 'Mute mic';
+  $('btnScreen').textContent = S.scr ? 'Stop sharing' : 'Share screen'; $('sysAudio').disabled = !!S.scr;
+  $('btnRec').disabled = !idle; $('btnStop').disabled = idle; $('btnPause').disabled = idle;
+  $('btnPause').textContent = S.state === 'paused' ? 'Resume' : 'Pause';
+  ['mode', 'camSel', 'micSel', 'btnMedia'].forEach(id => $(id).disabled = !idle);
+  $('dot').className = 'dot' + (S.state === 'recording' ? ' rec' : S.state === 'paused' ? ' paused' : '');
+  $('statusText').textContent = { idle: 'Idle', recording: 'Recording', paused: 'Paused' }[S.state];
+  $('fmt').textContent = window.MediaRecorder ? 'Format: ' + (pickMime().split(';')[0] || 'browser default') : '';
+}
+
+/* ---------- teleprompter ---------- */
+const P = $('prompter'), box = $('script'); let scrolling = false, last = 0, pos = 0;
+function renderScript() {
+  const t = $('editor').value; box.replaceChildren();
+  (t.trim() ? t : 'Your script appears here.\nUpload a file or type in the editor below.').split('\n').forEach(line => {
+    const p = document.createElement('p'), h = line.match(/^#{1,6}\s+(.*)/);
+    if (h) { p.className = 'h'; p.textContent = h[1]; } else p.textContent = line.trim() ? line.replace(/\*\*|__/g, '') : '\u00a0';
+    box.append(p);
+  });
+  try { localStorage.setItem('booth.script', t); } catch {}
+}
+function loop(ts) {
+  if (!scrolling) return;
+  pos += $('speed').value * (ts - last) / 1000; last = ts; P.scrollTop = pos;
+  if (P.scrollTop < pos - 2) setScroll(false); else requestAnimationFrame(loop);
+}
+function setScroll(on) { scrolling = on; $('btnPlay').textContent = on ? 'Pause scroll' : 'Play scroll'; if (on) { pos = P.scrollTop; last = performance.now(); requestAnimationFrame(loop); } }
+function applyStyle() {
+  P.style.setProperty('--fs', $('size').value + 'px'); P.style.setProperty('--w', $('width').value + '%'); P.style.setProperty('--al', $('align').value);
+  box.classList.toggle('mirror', $('mirror').checked);
+  $('speedOut').textContent = $('speed').value + ' px/s'; $('sizeOut').textContent = $('size').value + ' px'; $('widthOut').textContent = $('width').value + '%';
+}
+
+/* ---------- wiring ---------- */
+$('btnMedia').onclick = startMedia; $('btnCam').onclick = toggleCam; $('btnMic').onclick = toggleMic; $('btnScreen').onclick = toggleScreen;
+$('btnRec').onclick = startRecording; $('btnPause').onclick = pauseResume; $('btnStop').onclick = stopRecording;
+$('camSel').onchange = $('micSel').onchange = () => { if (S.cam) startMedia(); };
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', () => S.cam && S.state === 'idle' && populateDevices());
+$('btnPlay').onclick = () => setScroll(!scrolling);
+$('btnTop').onclick = () => { P.scrollTop = pos = 0; };
+['speed', 'size', 'width', 'align', 'mirror'].forEach(id => $(id).oninput = applyStyle);
+P.addEventListener('scroll', () => { if (!scrolling) pos = P.scrollTop; });
+$('editor').oninput = renderScript;
+$('btnClear').onclick = () => { $('editor').value = ''; renderScript(); };
+$('file').onchange = async e => { const f = e.target.files[0]; if (!f) return; $('editor').value = await f.text(); renderScript(); P.scrollTop = pos = 0; e.target.value = ''; };
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !e.target.closest('textarea,select,input[type=text]')) { e.preventDefault(); setScroll(!scrolling); } });
+window.addEventListener('beforeunload', e => { if (S.state !== 'idle') { e.preventDefault(); e.returnValue = ''; } });
+try { $('editor').value = localStorage.getItem('booth.script') || ''; } catch {}
+if (!window.isSecureContext) showMsg('Camera and screen capture need https:// or http://localhost. Serve this folder with a local server (e.g. "python3 -m http.server") and open localhost.', true);
+renderScript(); applyStyle(); syncButtons();
